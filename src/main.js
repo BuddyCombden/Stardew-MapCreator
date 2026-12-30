@@ -19,7 +19,7 @@ function showHelp(){
     <h4>Cutscenes</h4>${K('Shift click', 'Walk the selected actor there')}${K('Ctrl click', 'Turn to face')}${K('Space', 'Next line while playing')}
   </div><div class="row" style="margin-top:8px"><button class="btn" data-kb>⌨ Change keys…</button></div>
   <h3 style="margin-top:14px">How it fits together</h3><div class="small mut" style="line-height:1.5">
-   <b>Sources</b>: connect your unpacked game Content, your Mods folder and a Workspace once; they're reloaded on every start (pick <i>Allow on every visit</i> in Chrome).<br>
+   <b>Sources</b>: connect your Stardew Assets folder once (Vanilla = game content, Mods, New = workspace), or each folder on its own; they're reloaded on every start (pick <i>Allow on every visit</i> in Chrome).<br>
    <b>Game and mod maps</b> open read-only — saving always asks for a new name in your workspace. Your own maps save in place, with a backup autosaved every 45 seconds.<br>
    <b>Walkable filter</b> (K): green stripes = walkable, red = blocked (Buildings layer without Passable), blue = water, orange = furniture, dark = no floor.<br>
    <b>Furniture</b> rotates like it does in the game and stays a whole piece while you edit; when saved it's written into the map's layers (bottom on Buildings, top on Front, rugs on Back2), and its placement is kept in <code>Name.mapcreator.json</code> so it stays editable.<br>
@@ -34,6 +34,10 @@ function onKey(e){
   if (ctrl && k.toLowerCase() === 'n'){ e.preventDefault(); newMapDialog(); return; }
   if (ctrl && k.toLowerCase() === 'o'){ e.preventDefault(); showLeft('lib'); $('#libSearch').focus(); return; }
   if (isTyping(e)) return;
+  if (E.scene && E.scene.playing && E.scene.dlg && E.scene.dlg.choices && E.scene.dlg.page >= E.scene.dlg.pages.length - 1){ const d = E.scene.dlg;
+    if (/^[1-9]$/.test(k)){ e.preventDefault(); pickChoice(+k - 1); return; }
+    if (k === 'ArrowDown' || k === 'ArrowUp' || k.toLowerCase() === 's' || k.toLowerCase() === 'w'){ e.preventDefault(); d.hi = (d.hi + (k === 'ArrowDown' || k.toLowerCase() === 's' ? 1 : -1) + d.choices.length) % d.choices.length; renderDialogue(); return; }
+    if (k === ' ' || k === 'Enter'){ e.preventDefault(); pickChoice(d.hi || 0); return; } }
   if (E.scene && E.scene.playing){ const a0 = KEYMAP.get(keyDesc(e)); if (E.scene.dlg && (k === ' ' || k === 'Enter')){ e.preventDefault(); sceneAdvance(); } else if (a0 && a0.startsWith('scene.')){ e.preventDefault(); runAction(a0, e); } else if (k === ' '){ e.preventDefault(); sceneAdvance(); } else if (k === 'Escape') sceneStop(); return; }
   if (ctrl && k.toLowerCase() === 'z'){ e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (ctrl && k.toLowerCase() === 'y'){ e.preventDefault(); redo(); return; }

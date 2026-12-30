@@ -113,7 +113,8 @@ function renderInfoNow(){
       if (h){ const d = tileDesc(L, h.x, h.y); if (d){ pic = tileCanvas(d.ts, d.local, d.flags); html.push(`${esc(d.sheet)} <b>#${d.local}</b> ${flagTxt(d.flags)} ${at}`); }
         else { const top = [...m.layers].reverse().find(l => l.visible && tileDesc(l, h.x, h.y)); html.push(`Nothing on ${esc(E.layer)} ${at}${top ? ` — top tile is on <b>${esc(top.name)}</b>` : ''}`); } } break; }
     case 'select': {
-      const s = E.rectStart && h ? normRect(E.rectStart, h) : E.sel; if (!s){ html.push('Drag to select an area.'); break; }
+      const hw = h && E.view.warps && !E.rectStart && warpAt(h); if (hw) html.push(`🚪 Warp to <b>${esc(hw.to)}</b> ${hw.tx}, ${hw.ty} — <b>Ctrl+click</b> to open it`);
+      const s = E.rectStart && h ? normRect(E.rectStart, h) : E.sel; if (!s){ html.push(E.view.warps ? 'Drag to select an area. Ctrl+click a warp to open its map.' : 'Drag to select an area.'); break; }
       let filled = 0, withProps = 0, walk = 0, block = 0, water = 0; const distinct = new Set(); const w = walkGrid();
       for (let y = s.y; y < s.y + s.h; y++) for (let x = s.x; x < s.x + s.w; x++){ if (!inMap(x, y)) continue; const i = y * m.W + x; const g = L ? L.data[i] : 0; if (g & GMASK){ filled++; distinct.add(g); }
         if (Object.keys(m.tdata).some(ln => { const o = m.tdata[ln].get(i); return o && Object.keys(o).length; })) withProps++;

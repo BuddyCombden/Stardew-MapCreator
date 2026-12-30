@@ -74,7 +74,8 @@ async function backgroundCheck(){
   for (const kind of ['vanilla', 'mods']){
     if (!AS.fromCache || !AS.fromCache[kind] || AS.state[kind] !== 'ok') continue;
     try { status(`Checking ${KINDS[kind].label} for new files…`);
-      const meta = {seen: 0, shown: 0, manifests: {}, quiet: true}; const out = []; await walk(kind, AS.h[kind], '', out, meta);
+      const meta = {seen: 0, shown: 0, manifests: {}, quiet: true, lid: 'bg-' + kind, llabel: `${KINDS[kind].icon} ${KINDS[kind].label}`, total: (await kvGet('seen:' + kind)) || 0}; const out = [];
+      try { await walk(kind, AS.h[kind], '', out, meta); } finally { loaded('bg-' + kind); } kvSet('seen:' + kind, meta.seen);
       const now = new Set(out.map(r => kind + ':' + r.toLowerCase())); const cur = new Set([...AS.files.keys()].filter(k => k.startsWith(kind + ':')));
       let added = 0, removed = 0; for (const k of now) if (!cur.has(k)) added++; for (const k of cur) if (!now.has(k)) removed++;
       const tops = []; for await (const [n, e] of AS.h[kind].entries()) if (e.kind === 'directory' && !n.startsWith('.')) tops.push(n);

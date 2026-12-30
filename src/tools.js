@@ -152,6 +152,7 @@ function onDown(e){
   if (E.pick){ const p = E.pick; E.pick = null; renderHud(); p.cb(t); return; }
   if (e.altKey){ eyedrop(t.x, t.y); return; }
   if (E.tool === 'scene'){ sceneMapClick(t, e); return; }
+  if (E.tool === 'select' && (e.ctrlKey || e.metaKey) && E.view.warps){ const w = warpAt(t); if (w){ E.drag = null; followWarp(w); return; } }
   switch (E.tool){
     case 'brush': if (!E.brush){ status('Pick tiles from the palette first (right panel), or right-drag on the map to copy some'); return; }
       ensureBrushLayers().then(() => {}); beginOp('paint');

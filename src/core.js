@@ -15,6 +15,21 @@ function toast(msg, kind='', ms=4200){
   const t = document.createElement('div'); t.className = 'toast ' + kind; t.innerHTML = msg;
   $('#toasts').appendChild(t); setTimeout(() => t.remove(), ms);
 }
+/* ---------- loading progress: a bar along the top and a card listing what's loading ---------- */
+const LOADS = new Map(); let LOADT = 0;
+function loading(id, label, frac, detail){ const o = LOADS.get(id) || {t0: performance.now()}; Object.assign(o, {label, frac, detail}); LOADS.set(id, o); renderLoads(); }
+function loaded(id){ if (!LOADS.delete(id)) return; renderLoads(); }
+function renderLoads(){ if (LOADT) return; LOADT = requestAnimationFrame(() => { LOADT = 0; drawLoads(); }); }
+function drawLoads(){
+  let top = $('#loadTop'), card = $('#loadCard');
+  if (!top){ top = document.createElement('div'); top.id = 'loadTop'; top.innerHTML = '<i></i>'; document.body.appendChild(top); card = document.createElement('div'); card.id = 'loadCard'; document.body.appendChild(card); }
+  const L = [...LOADS.values()];
+  if (!L.length){ top.classList.remove('on'); card.classList.remove('on'); return; }
+  const known = L.filter(o => o.frac != null); const avg = known.length ? known.reduce((s, o) => s + clamp(o.frac, 0, 1), 0) / L.length : null;
+  top.classList.add('on'); top.classList.toggle('ind', avg == null); $('i', top).style.width = avg == null ? '' : (avg * 100).toFixed(1) + '%';
+  card.classList.add('on');
+  card.innerHTML = L.map(o => `<div class="ld"><div class="ldh"><span>${o.label}</span><span class="dim">${o.frac != null ? Math.round(clamp(o.frac, 0, 1) * 100) + '%' : ''}</span></div><div class="prog ${o.frac == null ? 'ind' : ''}"><i style="${o.frac == null ? '' : 'width:' + (clamp(o.frac, 0, 1) * 100).toFixed(1) + '%'}"></i></div>${o.detail ? `<div class="ldd">${o.detail}</div>` : ''}</div>`).join('');
+}
 function status(msg){ $('#stMsg').innerHTML = msg || ''; }
 function progress(frac){ const p = $('#stProg'); if (frac == null){ p.style.display = 'none'; return; } p.style.display = ''; $('i', p).style.width = (clamp(frac,0,1)*100).toFixed(1) + '%'; }
 

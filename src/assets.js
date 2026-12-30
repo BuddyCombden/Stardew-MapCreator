@@ -2,15 +2,16 @@
    Folders are read where they are (File System Access API). Only folder *handles* and the list of file paths are
    remembered (IndexedDB "mc-map-creator"); no map, tilesheet or sprite is ever copied into the browser. */
 const KINDS = {
-  vanilla: {label:'Game content', hint:'Your unpacked game Content folder — e.g. Stardew Assets\\Content (unpacked)', mode:'read', icon:'🎮'},
-  mods:    {label:'Mods',         hint:'Your Mods folder (Content Patcher packs are read for maps, tilesheets, furniture and NPCs)', mode:'read', icon:'🧩'},
-  work:    {label:'Workspace',    hint:'Where your maps are saved — e.g. Binning Revamped\\maps. Maps go in maps\\, library data in _mapcreator\\', mode:'readwrite', icon:'💾'},
+  vanilla: {label:'Game content', hint:'Your unpacked game Content folder — e.g. Stardew Assets\\Vanilla', mode:'read', icon:'🎮'},
+  mods:    {label:'Mods',         hint:'Your Mods folder — e.g. Stardew Assets\\Mods (Content Patcher packs are read for maps, tilesheets, furniture and NPCs)', mode:'read', icon:'🧩'},
+  src:     {label:'Mod source',   hint:'Optional: your C# mod projects — e.g. Binning Revamped\\src. Cutscenes built in code (Data/Events loaded from C#) are read from the .cs files', mode:'read', icon:'🛠', optional: true},
+  work:    {label:'Workspace',    hint:'Where your maps are saved — e.g. Stardew Assets\\New. Maps go in maps\\, library data in _mapcreator\\', mode:'readwrite', icon:'💾'},
 };
-const IDX_V = {vanilla:4, mods:5, work:1};
+const IDX_V = {vanilla:4, mods:5, work:1, src:1};
 const AS = {
-  h: {vanilla:null, mods:null, work:null},       // directory handles
-  state: {vanilla:'none', mods:'none', work:'none'}, // none | needperm | loading | ok | error
-  info: {vanilla:'', mods:'', work:''},
+  h: {vanilla:null, mods:null, work:null, src:null},       // directory handles
+  state: {vanilla:'none', mods:'none', work:'none', src:'none'}, // none | needperm | loading | ok | error
+  info: {vanilla:'', mods:'', work:'', src:''},
   files: new Map(),       // "kind:rel/lower" -> LazyFile
   byName: new Map(),      // basename (no ext, lower) -> [LazyFile] (png only)
   assets: new Map(),      // content-patcher / vanilla asset name (lower, no ext) -> LazyFile
@@ -51,6 +52,26 @@ async function pickFolder(kind){
   await kvSet('h:' + kind, h); await kvDel('idx:' + kind);
   await loadFolder(kind, h, true, true);
 }
+/* One pick for everything: the folder that holds Vanilla (or Content (unpacked)), Mods and New. */
+const ROOT_NAMES = {vanilla: ['Vanilla', 'Content (unpacked)', 'Content'], mods: ['Mods'], work: ['New']};
+async function childDir(h, name){ try { return await getDirCI(h, name, false); } catch(e){ return null; } }
+async function pickAssetsRoot(){
+  if (!window.showDirectoryPicker){ toast('This needs Chrome or Edge (the File System Access API).', 'bad'); return; }
+  let h; try { h = await showDirectoryPicker({id: 'mc-root', mode: 'readwrite'}); } catch(e){ return; }
+  if ((await h.requestPermission({mode: 'readwrite'})) !== 'granted') return;
+  const found = {};
+  for (const name of ROOT_NAMES.vanilla){ const d = await childDir(h, name); if (d && await looksLikeContent(d)){ found.vanilla = d; break; } }
+  if (!found.vanilla && await looksLikeContent(h)){ toast(`“${esc(h.name)}” is a Content folder itself — connected it as Game content. Pick the folder above it to connect Mods and New too.`, 'warn', 8000); found.vanilla = h; }
+  const mods = await childDir(h, 'Mods'); if (mods) found.mods = mods;
+  let work = await childDir(h, 'New'); if (!work){ for await (const [n, e] of h.entries()) if (e.kind === 'directory' && !ROOT_NAMES.vanilla.concat('Mods').some(x => x.toLowerCase() === n.toLowerCase()) && (await childDir(e, '_mapcreator'))){ work = e; break; } }
+  if (work) found.work = work;
+  const kinds = Object.keys(found); if (!kinds.length){ toast(`No Vanilla, Mods or New folder inside “${esc(h.name)}”. Connect each folder on its own instead.`, 'bad', 8000); return; }
+  for (const k of kinds){ await kvSet('h:' + k, found[k]); await kvDel('idx:' + k); }
+  for (const k of kinds) await loadFolder(k, found[k], false, true);
+  const missing = Object.keys(KINDS).filter(k => !found[k] && !KINDS[k].optional);
+  toast(`Connected ${kinds.map(k => `${KINDS[k].label} = <b>${esc(found[k].name)}</b>`).join(', ')}${missing.length ? `. Not found: ${missing.map(k => KINDS[k].label + ' (' + ROOT_NAMES[k][0] + ')').join(', ')}` : ''}.`, missing.length ? 'warn' : 'ok', 8000);
+}
+async function reachable(h){ try { for await (const _ of h.entries()) break; return true; } catch(e){ return e.name !== 'NotFoundError'; } }
 async function looksLikeContent(h){ try { await h.getDirectoryHandle('Maps'); return true; } catch(e){ return false; } }
 async function forgetFolder(kind){ await kvDel('h:' + kind); await kvDel('idx:' + kind); AS.h[kind] = null; AS.state[kind] = 'none'; dropKind(kind); rebuildCatalogs(); renderSources(); renderLibrary(); }
 async function restoreFolders(){ // runs on start: reconnect silently when Chrome kept the permission, else offer one click
@@ -71,12 +92,16 @@ async function reconnectAll(){
 async function loadFolder(kind, h, ask, rescan, opts = {}){
   try {
     if (ask){ const p = await h.requestPermission({mode: KINDS[kind].mode}); if (p !== 'granted'){ AS.state[kind] = 'needperm'; renderSources(); return false; } }
-    AS.h[kind] = h; AS.state[kind] = 'loading'; renderSources(); DIRC.clear();
+    AS.h[kind] = h;
+    loading(kind, `${KINDS[kind].icon} ${KINDS[kind].label}`, null, 'Opening ' + esc(h.name) + '…');
+    if (!(await reachable(h))){ AS.state[kind] = 'moved'; AS.info[kind] = 'moved or renamed'; dropKind(kind); rebuildCatalogs(); renderSources(); renderEmpty(); return false; }
+    AS.state[kind] = 'loading'; renderSources(); DIRC.clear();
     let rels;
     const idx = rescan ? null : await kvGet('idx:' + kind);
     AS.fromCache ||= {};
     if (kind !== 'work' && idx && idx.v === IDX_V[kind] && idx.root === h.name){ rels = await cachedScan(kind, h, idx); AS.fromCache[kind] = true; }
     else { rels = await fullScan(kind, h, opts.quiet); AS.fromCache[kind] = false; }
+    loading(kind, `${KINDS[kind].icon} ${KINDS[kind].label}`, .98, `${rels.length.toLocaleString()} files · building the catalogue…`);
     dropKind(kind);
     for (const r of rels){ const f = new LazyFile(kind, r); AS.files.set(f.key, f); }
     AS.state[kind] = 'ok';
@@ -84,7 +109,7 @@ async function loadFolder(kind, h, ask, rescan, opts = {}){
     renderSources(); afterSourcesChanged();
     return true;
   } catch(e){ console.error(e); AS.state[kind] = 'error'; AS.info[kind] = e.message; renderSources(); toast(`Couldn't read ${esc(h.name)}: ${esc(e.message)}`, 'bad'); return false; }
-  finally { progress(null); }
+  finally { progress(null); loaded(kind); }
 }
 function dropKind(kind){ for (const k of [...AS.files.keys()]) if (k.startsWith(kind + ':')) AS.files.delete(k); }
 const LOCALE = /\.(de-DE|es-ES|fr-FR|hu-HU|it-IT|ja-JP|ko-KR|pt-BR|ru-RU|tr-TR|zh-CN|th-TH)\.[a-z]+$/i;
@@ -104,6 +129,7 @@ function keepVanilla(rel){ // the parts of Content the editor needs
 }
 async function walk(kind, dh, path, out, meta, depth=0, code=false){
   const ents = []; for await (const e of dh.entries()) ents.push(e); meta.seen += ents.length;
+  if (meta.seen - (meta.lshown || 0) > 300){ meta.lshown = meta.seen; loading(meta.lid || kind, meta.llabel || `${KINDS[kind].icon} ${KINDS[kind].label}`, meta.total ? Math.min(.97, meta.seen / meta.total) : null, `${meta.quiet ? 'Checking for new files' : 'Scanning'} · ${meta.seen.toLocaleString()}${meta.total ? ' of about ' + meta.total.toLocaleString() : ''} entries`); }
   if (!meta.quiet && meta.seen - meta.shown > 500){ meta.shown = meta.seen; status(`Scanning ${KINDS[kind].label}… ${meta.seen.toLocaleString()} entries`); }
   if (kind === 'mods'){
     const mf = ents.find(([n, e]) => e.kind === 'file' && n.toLowerCase() === 'manifest.json');
@@ -116,6 +142,7 @@ async function walk(kind, dh, path, out, meta, depth=0, code=false){
     const rel = (path ? path + '/' : '') + name;
     if (e.kind === 'directory'){
       if (name.startsWith('.')) continue;
+      if (kind === 'src' && /^(bin|obj|packages|node_modules|TestResults)$/i.test(name)) continue;
       if (kind === 'mods' && /^(cache|\.cache|backups?|logs?|savedata|data[_ ]?backup)$/i.test(name)) continue; // generated files (SinZational's cache holds hundreds of .tbin copies)
       if (kind === 'vanilla' && depth === 0 && !/^(maps|tilesheets|characters|portraits|data|strings|loosesprites)$/i.test(name)) continue;
       if (kind === 'vanilla' && /^(characters|portraits|tilesheets|strings)$/i.test(path)) continue;
@@ -125,13 +152,14 @@ async function walk(kind, dh, path, out, meta, depth=0, code=false){
     } else {
       if (kind === 'vanilla'){ if (keepVanilla(rel)) out.push(rel); }
       else if (kind === 'mods'){ if (/manifest\.json$/i.test(name)) continue; if ((code ? /\.(tmx|tbin|tsx|png)$/i : /\.(json|tmx|tbin|tsx|png|ogg|wav|mp3)$/i).test(name) && !LOCALE.test(name)) out.push(rel); }
+      else if (kind === 'src'){ if (/\.cs$/i.test(name) || /(^|\/)i18n\/[^/]+\.json$/i.test(rel) || /^manifest\.json$/i.test(name)) out.push(rel); }
       else if (/\.(json|tmx|tbin|tsx|png|txt|ogg|wav|mp3)$/i.test(name)) out.push(rel);
     }
   }
 }
 async function fullScan(kind, h, quiet){
-  const meta = {seen:0, shown:0, manifests:{}}; const out = []; status(`Scanning ${KINDS[kind].label}…`);
-  await walk(kind, h, '', out, meta);
+  const meta = {seen:0, shown:0, manifests:{}, total: (await kvGet('seen:' + kind)) || 0}; const out = []; status(`Scanning ${KINDS[kind].label}…`);
+  await walk(kind, h, '', out, meta); kvSet('seen:' + kind, meta.seen);
   const tops = []; for await (const [n, e] of h.entries()) if (e.kind === 'directory' && !n.startsWith('.')) tops.push(n);
   if (kind !== 'work'){ await kvSet('idx:' + kind, {v: IDX_V[kind], root: h.name, files: out, tops, manifests: meta.manifests, scanned: new Date().toISOString(), seen: meta.seen});
     if (!quiet) toast(`${KINDS[kind].icon} Indexed ${esc(KINDS[kind].label)}: ${out.length.toLocaleString()} files kept of ${meta.seen.toLocaleString()} looked at. Next time it loads from the index.`, 'ok'); }
@@ -149,6 +177,7 @@ async function cachedScan(kind, h, idx){
     const mans = Object.entries(idx.manifests || {}); let i = 0;
     await Promise.all(Array.from({length: 8}, async () => { while (i < mans.length){ const [mp, ver] = mans[i++]; const dir = mp.split('/').slice(0, -1).join('/');
       if ([...drop].some(d => dir === d || dir.startsWith(d + '/'))) continue;
+      if (i % 25 === 0) loading(kind, `${KINDS[kind].icon} ${KINDS[kind].label}`, i / mans.length * .5, `Checking mod versions · ${i} of ${mans.length}`);
       try { const man = parseLoose(await new LazyFile(kind, mp).text()); if (String((man && man.Version) || '') !== ver) redo.add(dir); } catch(e){ redo.add(dir); } } }));
     redo = new Set([...redo].filter(d => ![...redo].some(o => o !== d && d.startsWith(o + '/'))));
   }
@@ -190,6 +219,7 @@ async function rebuildCatalogs(changed){
 
 /* Content Patcher packs: Load targets (maps, tilesheets, sprites, textures), CustomLocations, furniture and NPC edits */
 const CP = {loads: new Map(), names: new Map(), furnEdits: [], charEdits: [], eventEdits: [], audio: new Map()};
+function man0(dir){ return dir ? ' · ' + esc(dir.split('/')[0]) : ''; }
 async function readContentPacks(){
   CP.loads.clear(); CP.names.clear(); CP.furnEdits = []; CP.charEdits = []; CP.eventEdits = [];
   const mods = [...AS.files.values()].filter(f => f.kind === 'mods');
@@ -199,7 +229,7 @@ async function readContentPacks(){
   const dirs = [...byDir.keys()].filter(d => all.has((d ? d + '/' : '') + 'manifest.json'));
   let n = 0;
   for (const dir of dirs){
-    n++; if (n % 20 === 0){ progress(n / dirs.length); status(`Reading mod content… ${n}/${dirs.length}`); await sleep(0); }
+    n++; if (n % 20 === 0){ progress(n / dirs.length); loading('cp', '🧩 Reading mod content', n / dirs.length, `${n} of ${dirs.length} mods${man0(dir)}`); status(`Reading mod content… ${n}/${dirs.length}`); await sleep(0); }
     const P = d => (dir ? dir + '/' : '') + d;
     let man; try { man = parseLoose(await all.get(P('manifest.json')).text()); } catch(e){ continue; }
     if (!man) continue;
@@ -248,7 +278,7 @@ async function readContentPacks(){
     const info = mapFiles.get(l); const pack = info ? info.pack : AS.packs.filter(p => l.startsWith(p.dir.toLowerCase() + '/')).sort((a, b) => b.dir.length - a.dir.length)[0];
     AS.maps.push({key: f.key, kind:'mods', name: info ? info.loc : stripExt(f.name), rel: f.rel, file: f, pack: pack ? pack.name : f.rel.split('/')[0], asset: info ? info.asset : '', loaded: !!info, code: !!(pack && !pack.cp)}); }
   CP.maps = AS.maps.filter(m => m.kind === 'mods'); CP.packs = AS.packs.slice();
-  progress(null); status('');
+  progress(null); loaded('cp'); status('');
 }
 
 /* ---------- images ---------- */

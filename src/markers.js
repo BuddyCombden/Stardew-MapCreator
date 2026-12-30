@@ -163,3 +163,26 @@ async function reloadSheetFile(file){
   renderPaletteSheets(); drawPalette(); draw(); drawMini();
   toast(`⟳ Reloaded <b>${esc(pf.name)}</b>${img ? ` (${img.width}×${img.height})` : ' — couldn\'t read it'}${synced ? ` and updated ${synced} cop${synced === 1 ? 'y' : 'ies'} next to your map${synced === 1 ? '' : 's'} from it` : keys.size > 1 ? ' — the copy next to your map already matches it' : ''}`, img ? 'ok' : 'bad');
 }
+
+/* ---------- following warps: Ctrl+click a warp with Select (warps visible) ---------- */
+let LOCDATA = null; // Data/Locations: name -> map asset
+async function locationsData(){ if (LOCDATA && LOCDATA.ver === AS.ver) return LOCDATA.map; const map = new Map();
+  const f = fileAt('vanilla', 'Data/Locations.json'); if (f){ try { for (const [k, v] of Object.entries(parseLoose(await f.text()) || {})){ const p = v && v.CreateOnLoad && v.CreateOnLoad.MapPath; if (p) map.set(k.toLowerCase(), String(p).replace(/\\/g, '/').toLowerCase()); } } catch(e){} }
+  LOCDATA = {ver: AS.ver, map}; return map; }
+async function resolveLocation(name){
+  const n = String(name || '').toLowerCase(); if (!n) return null; const L = await locationsData(); const asset = L.get(n);
+  const mod = AS.maps.find(m => m.kind === 'mods' && m.loaded && (String(m.name).toLowerCase() === n || (asset && String(m.asset || '').toLowerCase() === asset)));
+  if (mod) return mod; // a Content Patcher Load or custom location replaces the game's map
+  const van = AS.maps.find(m => m.kind === 'vanilla' && ((asset && m.asset.toLowerCase() === asset) || m.name.toLowerCase() === n));
+  return van || AS.maps.find(m => m.kind === 'work' && m.name.toLowerCase() === n) || null;
+}
+function warpAt(t){ const m = E.map; return mapWarps(m).find(w => clamp(w.x, 0, m.W - 1) === t.x && clamp(w.y, 0, m.H - 1) === t.y) || null; }
+async function followWarp(w){
+  const entry = await resolveLocation(w.to); if (!entry){ toast(`Can't find a map for <b>${esc(w.to)}</b>. It may come from a mod that isn't installed, or be built by code.`, 'bad'); return; }
+  const from = TAB, untouched = !E.dirty && !E.undo.length && TABS.length > 0;
+  await openEntry(entry, {quiet: true}); // switches to its tab if it's already open
+  if (!E.map) return;
+  if (untouched && TAB !== from && TABS[from]){ await closeTab(from); }
+  if (!isNaN(w.tx) && !isNaN(w.ty)){ E.mark = {x: w.tx, y: w.ty}; centerOn(clamp(w.tx, 0, E.map.W - 1), clamp(w.ty, 0, E.map.H - 1), Math.max(E.cam.z, 2)); }
+  status(`Warped to <b>${esc(E.map.name)}</b> at ${w.tx}, ${w.ty}${untouched ? ' — the unedited map you came from was closed' : ''}`);
+}

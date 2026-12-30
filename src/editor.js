@@ -27,14 +27,15 @@ async function attachMap(map){
 }
 async function loadSheetImages(map){
   const info = map.src && map.src.kind && map.src.kind !== 'new' ? map.src : (map.savedRel ? {kind:'work', rel: map.savedRel} : null);
-  await Promise.all(map.tilesets.map(async ts => {
+  const nT = map.tilesets.length; let dT = 0; const lid = 'sheets-' + (map.name || ''); if (nT > 1) loading(lid, '🖼 Tilesheets for ' + esc(map.name || 'map'), 0, `0 of ${nT}`);
+  try { await Promise.all(map.tilesets.map(async ts => {
     if (!ts.file || ts.season !== E.season){
       const f = resolveSheet(ts.image, info, E.season) || ts.fileHint || null;
       ts.file = ts.file && ts.season === undefined && !f ? ts.file : (f || ts.file || null); ts.season = E.season;
     }
-    ts.img = await loadImage(ts.file);
+    ts.img = await loadImage(ts.file); dT++; if (nT > 1) loading(lid, '🖼 Tilesheets for ' + esc(map.name || 'map'), dT / nT, `${dT} of ${nT} · ${esc(ts.image || '')}`);
     if (ts.img){ if (!ts.iw){ ts.iw = ts.img.width; ts.ih = ts.img.height; } if (!ts.columns) ts.columns = Math.floor(ts.iw / ts.tw); if (!ts.tilecount) ts.tilecount = ts.columns * Math.floor(ts.ih / ts.th); }
-  }));
+  })); } finally { loaded(lid); }
   const miss = map.tilesets.filter(t => !t.img);
   if (miss.length) toast(`Tilesheet${miss.length > 1 ? 's' : ''} not found: ${miss.map(t => esc(t.image)).join(', ')}. Connect the Game content / Mods folders, or the sheet may come from a mod that isn't installed.`, 'bad', 7000);
   invalidateAll();
@@ -117,6 +118,7 @@ function drawObjects(c, t){
   const items = [];
   for (const f of E.map.furniture) items.push({y: f.y + furnGeom(f).bh, fn: () => drawFurniture(c, f, f === E.furnSel ? 1 : 0)});
   if (E.scene) for (const a of sceneActors()) items.push({y: a.y + .5, fn: () => drawActor(c, a, t)});
+  if (E.scene) for (const j of sceneJunimos()) items.push({y: j.y + .9, fn: () => drawSceneJunimo(c, j)});
   const jt = performance.now(); for (const j of E.map.junimos || []){ const st = jState(j, jt); items.push({y: st.y + .9, fn: () => drawJunimo(c, j, jt, E.tool === 'junimo' && j === JSEL)}); }
   items.sort((a, b) => a.y - b.y); for (const it of items) it.fn();
 }

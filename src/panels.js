@@ -32,14 +32,16 @@ function selectLayer(n){ FILLC = null; E.layer = n; const L = layerByName(n); if
 /* ---------- empty-state card ---------- */
 function renderEmpty(){
   const el = $('#empty'); if (E.map){ el.innerHTML = ''; return; }
-  const need = Object.keys(KINDS).filter(k => AS.state[k] === 'needperm'); const none = Object.keys(KINDS).filter(k => !AS.h[k]);
+  const need = Object.keys(KINDS).filter(k => AS.state[k] === 'needperm'); const none = Object.keys(KINDS).filter(k => (!AS.h[k] && !KINDS[k].optional) || AS.state[k] === 'moved');
+  const moved = Object.keys(KINDS).filter(k => AS.state[k] === 'moved');
   el.innerHTML = `<div class="card"><h2>Binning Map Creator</h2>
    ${need.length ? `<div class="note warn">Chrome needs one click to reopen your folders (${need.map(k => KINDS[k].label).join(', ')}). Pick <b>Allow on every visit</b> and it will reload them by itself next time.</div><button class="btn pri" id="eRe">🔓 Reconnect folders</button>` : ''}
-   ${none.length ? `<p class="mut">Point it at your files once — they're read where they are, and reloaded automatically when the app opens.</p><div class="col">${none.map(k => `<button class="btn" data-pick="${k}">${KINDS[k].icon} Connect ${KINDS[k].label} folder…</button>`).join('')}</div>` : ''}
+   ${moved.length ? `<div class="note warn">${moved.map(k => `<b>${esc(AS.h[k].name)}</b>`).join(', ')} was moved or renamed. Connect your Stardew Assets folder again (or each folder below).</div>` : ''}
+   ${none.length ? `<p class="mut">Point it at your files once — they're read where they are, and reloaded automatically when the app opens.</p><div class="col"><button class="btn pri" data-root>📁 Connect Stardew Assets folder… <span class="dim">(Vanilla, Mods, New)</span></button>${none.map(k => `<button class="btn" data-pick="${k}">${KINDS[k].icon} Connect ${KINDS[k].label} folder…</button>`).join('')}</div>` : ''}
    <p class="mut" style="margin-top:12px">Then <b>＋ New</b> to start a map, or open one from the <b>Maps</b> list on the left.</p>
    <div class="row"><button class="btn pri" id="eNew">＋ New map</button><button class="btn" id="eHelp">? Keys &amp; tips</button></div></div>`;
   const re = $('#eRe', el); if (re) re.onclick = reconnectAll;
-  $$('[data-pick]', el).forEach(b => b.onclick = () => pickFolder(b.dataset.pick));
+  $$('[data-pick]', el).forEach(b => b.onclick = () => pickFolder(b.dataset.pick)); $$('[data-root]', el).forEach(b => b.onclick = pickAssetsRoot);
   $('#eNew', el).onclick = newMapDialog; $('#eHelp', el).onclick = showHelp;
 }
 
@@ -47,17 +49,18 @@ function renderEmpty(){
 function renderSources(){
   const p = $('#p-src'); const need = Object.keys(KINDS).some(k => AS.state[k] === 'needperm');
   p.innerHTML = `${need ? `<button class="btn pri" id="srcRe" style="width:100%;margin-bottom:8px">🔓 Reconnect folders</button>` : ''}
-   ${Object.entries(KINDS).map(([k, K]) => { const st = AS.state[k]; const dot = st === 'ok' ? 'ok' : st === 'needperm' || st === 'loading' ? 'warn' : st === 'error' ? 'bad' : '';
+   <button class="btn ${Object.keys(KINDS).some(k => (!AS.h[k] && !KINDS[k].optional) || AS.state[k] === 'moved') ? 'pri' : ''}" data-root style="width:100%;margin-bottom:8px" title="Pick the folder that holds Vanilla, Mods and New; each is connected">📁 Connect Stardew Assets folder…</button>
+   ${Object.entries(KINDS).map(([k, K]) => { const st = AS.state[k]; const dot = st === 'ok' ? 'ok' : st === 'needperm' || st === 'loading' ? 'warn' : st === 'error' || st === 'moved' ? 'bad' : '';
      return `<div class="folder"><span class="lbl"><span class="dot ${dot}"></span>${K.icon} ${K.label}</span>
       <span class="row" style="gap:3px">${AS.h[k] ? `<button class="btn sm" data-rescan="${k}" title="Scan the folder again">⟳</button><button class="btn sm" data-forget="${k}" title="Forget this folder">✕</button>` : ''}<button class="btn sm" data-pick="${k}">${AS.h[k] ? 'Change…' : 'Connect…'}</button></span>
-      <span class="st">${AS.h[k] ? `<b>${esc(AS.h[k].name)}</b> · ${st === 'ok' ? esc(AS.info[k]) : st === 'needperm' ? 'needs one click to reopen' : st === 'loading' ? 'loading…' : st === 'error' ? esc(AS.info[k]) : ''}` : esc(K.hint)}</span></div>`; }).join('')}
+      <span class="st">${AS.h[k] ? `<b>${esc(AS.h[k].name)}</b> · ${st === 'ok' ? esc(AS.info[k]) : st === 'needperm' ? 'needs one click to reopen' : st === 'loading' ? 'loading…' : st === 'error' ? esc(AS.info[k]) : st === 'moved' ? '<span class="bad">moved or renamed — Change… or connect the Stardew Assets folder</span>' : ''}` : esc(K.hint)}</span></div>`; }).join('')}
    <h3>What was found</h3>
    <div class="small mut">${AS.maps.filter(m => m.kind === 'vanilla').length} game maps · ${AS.maps.filter(m => m.kind === 'mods' && m.loaded).length} mod maps (${AS.maps.filter(m => m.kind === 'mods' && !m.loaded).length} other map files) · ${AS.maps.filter(m => m.kind === 'work').length} of your maps<br>
    ${[...AS.files.values()].filter(f => f.rel.toLowerCase().endsWith('.png')).length.toLocaleString()} images · ${AS.furn.length} furniture · ${AS.chars.length} character sprites · ${AS.packs.filter(p => p.cp).length} Content Patcher packs</div>
    <div class="note">Chrome remembers these folders. When it asks, choose <b>Allow on every visit</b> so they reload without a click. Nothing from inside them is copied into the browser.</div>
    <h3>Workspace layout</h3><div class="small mut"><code>maps\\Name.tmx</code> your maps · <code>maps\\Name.mapcreator.json</code> furniture, cutscenes and notes for that map · <code>_mapcreator\\library.json</code> favourites, objects and characters · <code>_mapcreator\\thumbs</code> previews · <code>exports\\</code> snippets</div>`;
   const re = $('#srcRe', p); if (re) re.onclick = reconnectAll;
-  $$('[data-pick]', p).forEach(b => b.onclick = () => pickFolder(b.dataset.pick));
+  $$('[data-pick]', p).forEach(b => b.onclick = () => pickFolder(b.dataset.pick)); $$('[data-root]', p).forEach(b => b.onclick = pickAssetsRoot);
   $$('[data-rescan]', p).forEach(b => b.onclick = () => loadFolder(b.dataset.rescan, AS.h[b.dataset.rescan], true, true));
   $$('[data-forget]', p).forEach(b => b.onclick = async () => { if (await confirmBox('Forget folder', `Stop using <b>${esc(AS.h[b.dataset.forget].name)}</b>? Nothing on disk is touched.`, 'Forget')) forgetFolder(b.dataset.forget); });
   renderEmpty();

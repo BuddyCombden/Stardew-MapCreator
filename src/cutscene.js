@@ -155,6 +155,11 @@ const CMDS = {
   speak: {f: [['actor', 'actor'], ['text', 'text']], help: 'A dialogue box. #$b# starts a new page; $h $s $u $l $a pick a portrait.'},
   faceDirection: {f: [['actor', 'actor'], ['dir', 'dir'], ['continue', 'bool']]},
   pause: {f: [['ms', 'int']]},
+  question: {f: [['fork', 'text'], ['text', 'text']], help: 'question fork<N>|null "Question#answer 0#answer 1…". Picking answer N makes the next fork command switch scripts.'},
+  quickQuestion: {f: [['text', 'text']], help: 'quickQuestion Question#Answer 1#Answer 2(break)commands for 1, split by \\\\(break)commands for 2.'},
+  fork: {f: [['event id', 'text']], help: 'fork [req] <id>: switch to the script with that key (in the same events file) if the last question picked the fork answer, or the req is met.'},
+  splitSpeak: {f: [['actor', 'actor'], ['text', 'text']], help: 'Like speak, but "a~b~c" says the part matching the last answer picked.'},
+  BinningRevampedJunimo: {f: [['action', 'text'], ['id', 'text'], ['args', 'text']], help: 'Binning Revamped: spawn <n> <x> <y> <#tint> <Hat|Glasses> <pitch> · do <n> "walk U 1|face D|anim wave 999|carry 6|sway|pause 600" · clear.'},
   emote: {f: [['actor', 'actor'], ['emote', 'emote'], ['continue', 'bool']]},
   warp: {f: [['actor', 'actor'], ['x', 'int'], ['y', 'int']], help: 'Teleport to a tile.'},
   showFrame: {f: [['actor', 'actor'], ['frame', 'int']], help: 'Show one sprite frame (0-based) until the actor moves.'},
@@ -182,12 +187,13 @@ function renderScenePanel(){
   const c = curScene();
   p.innerHTML = `<div class="row"><select id="scSel" class="grow">${m.cutscenes.map((s, i) => `<option value="${i}" ${i === SC.sel ? 'selected' : ''}>${esc(s.name || s.id)}</option>`).join('') || '<option>— no cutscenes on this map —</option>'}</select>
       <button class="btn sm" id="scNew">＋ New</button><button class="btn sm" id="scImp" title="Import from the game's events for this location, or paste a script">Import…</button></div>
+    ${gameEventsHTML()}
     ${c ? sceneEditorHTML(c) : `<div class="note">A cutscene is a game <b>event</b>: a header (music, camera, who's where) and a list of commands. Build it here, watch it play on the map with the right sprite animations, then export it as Data/Events for Content Patcher.</div>`}`;
   $('#scSel', p).onchange = e => { SC.sel = +e.target.value; SC.cmd = -1; sceneStop(); renderScenePanel(); draw(); };
   $('#scNew', p).onclick = async () => { const id = await ask('New cutscene', {label: 'Event id', value: (m.name || 'Custom') + '_Event' + (m.cutscenes.length + 1), note: 'Event ids should be unique — prefix them with your mod id.'}); if (!id) return;
     const ctr = E.hover && inMap(E.hover.x, E.hover.y) ? E.hover : {x: Math.floor(m.W / 2), y: Math.floor(m.H / 2)};
     structural('new cutscene', () => m.cutscenes.push({id, name: id, pre: '', music: 'none', viewport: {x: ctr.x, y: ctr.y}, actors: [{name: 'farmer', x: ctr.x, y: ctr.y + 2, dir: 0}], cmds: ['pause 500'], skippable: true})); SC.sel = m.cutscenes.length - 1; SC.cmd = 0; renderScenePanel(); enterSceneTool(); };
-  $('#scImp', p).onclick = importSceneDialog;
+  $('#scImp', p).onclick = importSceneDialog; bindGameEvents(p);
   if (c) bindSceneEditor(c);
 }
 function sceneEditorHTML(c){
@@ -287,22 +293,19 @@ async function rawSceneDialog(c){
   structural('edit script', () => { Object.assign(c, {...n, name: c.name || n.id}); }); renderScenePanel(); draw();
 }
 async function importSceneDialog(){
-  const m = E.map; const loc = (m.origin && m.origin.name) || m.src.name || m.name;
-  let evs = [];
-  const files = AS.events.get(String(loc).toLowerCase()) || [];
-  for (const f of files){ try { for (const [k, v] of Object.entries(parseLoose(await f.file.text()) || {})) if (typeof v === 'string' && v.split('/').length > 3 && /^\S+\s+-?\d+\s+-?\d+/.test(splitTop(v, '/')[2] || '')) evs.push({k, v, from: 'game'}); } catch(e){} }
-  for (const e of CP.eventEdits) if (e.loc.toLowerCase() === String(loc).toLowerCase()) for (const [k, v] of Object.entries(e.entries)) if (typeof v === 'string' && v.split('/').length > 3) evs.push({k: e.tok(k), v: e.tok(v), from: e.pack.name});
+  const m = E.map; const loc = (GEV.pickMap === m && GEV.locPick) || sceneLocGuess(m);
+  const evs = await gameEventsFor(loc);
   const r = await modal(`<h2>Import a cutscene</h2>
     ${evs.length ? `<h3>Events for ${esc(loc)} <span class="dim">${evs.length}</span></h3><div class="list" style="max-height:38vh;overflow:auto">${evs.map((e, i) => `<div class="li" data-i="${i}"><span class="nm">${esc(splitTop(e.k, '/')[0])}</span><span class="sub">${esc(e.from)} · ${esc(splitTop(e.k, '/').slice(1).join('/'))}</span></div>`).join('')}</div>` : `<div class="note">No events for <b>${esc(loc)}</b> in the connected folders.</div>`}
     <h3>Or paste one</h3><div class="form"><label>Key</label><input id="imK" placeholder="MyMod_Event1/f Abigail 500"></div><textarea id="imT" rows="6" style="margin-top:6px" placeholder="none/10 10/farmer 10 12 0 Abigail 10 9 2/skippable/speak Abigail &quot;Hi!&quot;/end"></textarea>
     <div class="foot"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Import pasted</button></div>`,
     {wide: true, onOpen: d => { $('[data-x]', d).onclick = () => closeModal(null); $$('[data-i]', d).forEach(el => el.onclick = () => closeModal(evs[+el.dataset.i])); $('[data-ok]', d).onclick = () => { const t = $('#imT', d).value.trim(); if (!t) return; let k = $('#imK', d).value.trim(), v = t; const mm = t.match(/^\s*"([^"]+)"\s*:\s*"([\s\S]*)"\s*,?\s*$/); if (mm){ k = mm[1]; v = mm[2].replace(/\\"/g, '"'); } closeModal({k: k || 'Imported', v}); }; }});
-  if (!r) return; const c = scriptToScene(r.k, r.v); c.name = c.id + (r.from ? ` (${r.from})` : '');
+  if (!r) return; const c = scriptToScene(r.k, r.v); c.name = c.id + (r.from ? ` (${r.from})` : ''); if (r.pool){ c.forks = collectForks(r.v, r.pool); c.src = r.from; }
   structural('import cutscene', () => m.cutscenes.push(c)); SC.sel = m.cutscenes.length - 1; SC.cmd = -1; renderScenePanel(); enterSceneTool(); centerOn(c.viewport.x, c.viewport.y, Math.max(E.cam.z, 2.5));
   const unk = [...new Set(c.cmds.map(cmdOp).filter(o => !CMDS[o]))]; if (unk.length) toast(`Imported. Played back roughly or skipped: ${unk.slice(0, 12).map(esc).join(', ')}${unk.length > 12 ? '…' : ''}`, '', 7000);
 }
 function exportEventsJson(){ const m = E.map; if (!m.cutscenes.length) return; const loc = m.name;
-  const txt = JSON.stringify({Changes: [{LogName: `Events for ${loc}`, Action: 'EditData', Target: `Data/Events/${loc}`, Entries: Object.fromEntries(m.cutscenes.map(c => [eventKey(c), sceneToScript(c)]))}]}, null, 2);
+  const txt = JSON.stringify({Changes: [{LogName: `Events for ${loc}`, Action: 'EditData', Target: `Data/Events/${loc}`, Entries: Object.fromEntries(m.cutscenes.flatMap(c => [[eventKey(c), sceneToScript(c)], ...Object.entries(c.forks || {})]))}]}, null, 2);
   modal(`<h2>Data/Events for ${esc(loc)}</h2><div class="note">Add this to your Content Patcher <code>content.json</code> Changes. The target must be the game location's name.</div><textarea rows="16" readonly>${esc(txt)}</textarea><div class="foot"><button class="btn" data-sv>Save to exports\\</button><button class="btn" data-cp>Copy</button><button class="btn pri" data-x>Close</button></div>`,
     {wide: true, onOpen: d => { $('[data-x]', d).onclick = () => closeModal(); $('[data-cp]', d).onclick = () => copyText(txt); $('[data-sv]', d).onclick = () => saveExport(loc + '.events.json', txt); }}); }
 
@@ -345,9 +348,26 @@ function execCmd(st, s, instant, now){
     case 'faceDirection': { const a = actorOf(st, v(1)); if (a){ a.dir = num(2); a.showFrame = null; } return null; }
     case 'warp': { const a = actorOf(st, v(1)); if (a){ a.x = num(2); a.y = num(3); a.path = []; a.moving = false; } return null; }
     case 'pause': { if (instant) return null; const end = now + num(1); return n => n < end; }
-    case 'speak': case 'message': case 'splitSpeak': case 'question': case 'quickQuestion': {
-      if (instant) return null; const who = op === 'speak' || op === 'splitSpeak' ? v(1) : null; const txt = op === 'speak' || op === 'splitSpeak' ? (t[2] ? t[2].v : '') : op === 'message' ? v(1) : (s.match(/"([^"]*)"/) || [, s.slice(op.length)])[1];
+    case 'speak': case 'message': case 'splitSpeak': {
+      if (instant) return null; const who = op === 'message' ? null : v(1); let txt = op === 'message' ? v(1) : (t[2] ? t[2].v : '');
+      if (op === 'splitSpeak'){ const parts = String(txt).split('~'); txt = parts[st.answer ?? 0] ?? parts[0]; }
       showDialogue(who, txt); return () => !!E.scene.dlg; }
+    case 'question': { // question fork<N>|null "question#answer 0#answer 1…" — picking answer N arms the next "fork"
+      if (instant) return null; const fk = (v(1) || '').match(/^fork(\d+)$/i); const parts = String((t[2] && t[2].v) ?? v(2) ?? '').split('#');
+      showDialogue(null, parts[0], {choices: parts.slice(1), onPick: i => { st.answer = i; st.forkOK = !!fk && i === +fk[1]; }}); return () => !!E.scene.dlg; }
+    case 'quickQuestion': { // quickQuestion question#answer#answer(break)cmd\cmd(break)cmd — the picked answer's commands run next
+      if (instant) return null; const parts = s.slice(op.length).trim().split('(break)'); const qa = parts[0].split('#');
+      showDialogue(null, qa[0], {choices: qa.slice(1), onPick: i => { st.answer = i; const S = E.scene; if (!S || !S.cmds) return;
+        const add = String(parts[i + 1] || '').split('\\').map(x => x.trim()).filter(Boolean); S.cmds.splice(S.i, 0, ...add); S.map.splice(S.i, 0, ...add.map(() => null)); }}); return () => !!E.scene.dlg; }
+    case 'fork': { // fork [req] <event id> — switch to that script if the last question picked the fork answer (or the req is met)
+      if (instant) return null; const id = v(t.length - 1); const req = t.length > 2 ? v(1) : null; const S = E.scene;
+      const jump = sc => { S.cmds = splitTop(sc, '/').map(x => x.trim()).filter(Boolean); S.map = S.cmds.map(() => null); S.i = 0; S.fork = id; };
+      let busy = false;
+      const go = () => { const sc = S.c.forks && S.c.forks[id]; if (sc){ jump(sc); return; }
+        busy = true; findForkAnywhere(id).then(f => { busy = false; if (E.scene !== S) return; if (!f){ st.log.push(`(fork) ${id} not found`); toast(`The fork <b>${esc(id)}</b> wasn't found in any events file, so it plays on without it.`, '', 5000); return; }
+          (S.c.forks ||= {})[id] = f; jump(f); }); };
+      if (req){ showDialogue(null, `Preview: does the player have “${req}”? (fork to ${id})`, {choices: ['Yes — fork', 'No — carry on'], onPick: i => { if (i === 0) go(); }}); return () => !!S.dlg || busy; }
+      if (st.forkOK){ st.forkOK = false; go(); } return () => busy; }
     case 'emote': { const a = actorOf(st, v(1)); if (a) a.emote = {id: num(2), t0: now}; if (instant || cont) return null; const end = now + 1300; return n => n < end; }
     case 'showFrame': { const a = actorOf(st, v(1)); if (a){ a.showFrame = num(2); a.anim = null; } return null; }
     case 'animate': { const a = actorOf(st, v(1)); if (a){ const fr = t.slice(5).map(x => +x.v).filter(x => !isNaN(x)); if (fr.length) a.anim = {flip: v(2) === 'true', loop: v(3) === 'true', ms: num(4) || 100, frames: fr, t0: now}; if (instant && a.anim && !a.anim.loop){ a.showFrame = fr[fr.length - 1]; a.anim = null; } } return null; }
@@ -366,11 +386,13 @@ function execCmd(st, s, instant, now){
     case 'playMusic': case 'playSound': case 'stopMusic': if (!instant) st.log.push(`♪ ${s}`); return null;
     case 'end': st.ended = true; return null;
     case 'skippable': case '': return null;
+    case 'BinningRevampedJunimo': case 'binningrevampedjunimo': return cjCommand(st, s, instant);
     default: if (!instant) st.log.push(`(skipped) ${op}`); return null;
   }
 }
 function simulate(c, n){ const st = newState(c); for (let i = 0; i < Math.min(n, c.cmds.length); i++){ execCmd(st, c.cmds[i], true, 0); if (st.ended) break; } for (const a of st.actors.values()) if (a.ghost && a.x === st.cam.x && a.y === st.cam.y) {} return st; }
 function stepActors(st, dt, now){
+  cjStep(st, dt);
   for (const a of st.actors.values()){
     if (!a.path.length){ a.moving = false; continue; }
     const seg = a.path[0]; if (!seg.started){ seg.started = true; seg.rx = seg.dx; seg.ry = seg.dy; }
@@ -383,7 +405,7 @@ function stepActors(st, dt, now){
 function scenePlay(c, from, opts = {}){
   sceneStop(true); if (!c) return; loadSceneArt(); from = clamp(from, 0, c.cmds.length);
   const st = from > 0 ? simulate(c, from) : newState(c); for (const a of st.actors.values()){ a.path = []; a.anim = a.anim || null; }
-  E.scene = {playing: true, paused: false, c, st, i: from, wait: null, last: performance.now(), speed: pref('scSpeed', 1), dlg: null, showNames: false, stopAfter: opts.stopAfter ?? null};
+  E.scene = {playing: true, paused: false, c, st, i: from, wait: null, last: performance.now(), speed: pref('scSpeed', 1), dlg: null, showNames: false, stopAfter: opts.stopAfter ?? null, cmds: c.cmds.slice(), map: c.cmds.map((_, k) => k), fork: null};
   E.tool = 'scene'; if (!opts.noJump) follow(st, true); renderPlayer(); renderHud(); draw(); sceneLoop();
 }
 function sceneLoop(){
@@ -397,11 +419,11 @@ function sceneLoop(){
   while (!S.wait || !S.wait(now)){
     if (S.wait) S.wait = null;
     if (S.stopAfter != null && S.i > S.stopAfter){ if (![...S.st.actors.values()].some(a => a.moving)){ S.stopAfter = null; scenePause(); return; } break; }
-    if (S.st.ended || S.i >= S.c.cmds.length){ if (!S.st.actors.size || ![...S.st.actors.values()].some(a => a.moving)){ finishScene(); return; } break; }
-    const cmd = S.c.cmds[S.i]; SC.cmd = S.i; S.i++; S.wait = execCmd(S.st, cmd, false, now); markRunning();
+    if (S.st.ended || S.i >= S.cmds.length){ if (!S.st.actors.size || ![...S.st.actors.values()].some(a => a.moving)){ finishScene(); return; } break; }
+    const cmd = S.cmds[S.i]; if (S.map[S.i] != null) SC.cmd = S.map[S.i]; S.i++; S.wait = execCmd(S.st, cmd, false, now); markRunning();
     if (++guard > 200) break;
   }
-  if (S.dlg && S.auto && now > S.dlg.autoAt) sceneAdvance();
+  if (S.dlg && S.auto && now > S.dlg.autoAt && !(S.dlg.choices && S.dlg.page >= S.dlg.pages.length - 1)) sceneAdvance();
   follow(S.st); renderPlayer(); draw(); requestAnimationFrame(sceneLoop);
 }
 function scenePause(){ const S = E.scene; if (!S || !S.playing) return; S.playing = false; S.paused = true; renderPlayer(); draw(); }
@@ -409,12 +431,12 @@ function sceneResume(){ const S = E.scene; if (!S || !S.paused) return; S.paused
 function scenePos(){ const S = E.scene; return S && (S.playing || S.paused) ? S.i : SC.cmd + 1; } // commands done
 function sceneSetPos(c, p){ // jump (instantly) to "p commands done", paused there
   sceneStop(true); p = clamp(p, 0, c.cmds.length); SC.cmd = p - 1; const st = simulate(c, p); for (const a of st.actors.values()){ a.path = []; a.moving = false; }
-  E.scene = {playing: false, paused: true, c, st, i: p, wait: null, last: performance.now(), speed: pref('scSpeed', 1), dlg: null, clock: 0}; E.tool = 'scene';
+  E.scene = {playing: false, paused: true, c, st, i: p, wait: null, last: performance.now(), speed: pref('scSpeed', 1), dlg: null, clock: 0, cmds: c.cmds.slice(), map: c.cmds.map((_, k) => k), fork: null}; E.tool = 'scene';
   if (pref('scFollow', true)) snapCam(st); markRunning(); renderPlayer(); renderHud(); draw(); if ($('#p-scene').classList.contains('on')) renderScenePanel(); }
 function sceneTransport(what){
   const c = curScene(); if (!c) return; const S = E.scene;
   switch (what){
-    case 'play': if (S && S.playing) scenePause(); else if (S && S.paused && S.c === c && S.i < c.cmds.length) sceneResume(); else scenePlay(c, scenePos() >= c.cmds.length ? 0 : scenePos(), {noJump: !pref('scFollow', true)}); break;
+    case 'play': if (S && S.playing) scenePause(); else if (S && S.paused && S.c === c && S.i < (S.cmds || c.cmds).length) sceneResume(); else scenePlay(c, scenePos() >= c.cmds.length ? 0 : scenePos(), {noJump: !pref('scFollow', true)}); break;
     case 'start': sceneSetPos(c, 0); break;
     case 'back': sceneSetPos(c, scenePos() - 1); break;
     case 'fwd': { const p = scenePos(); if (p >= c.cmds.length) return; if (S && S.paused && S.c === c){ S.stopAfter = S.i; sceneResume(); } else scenePlay(c, p, {stopAfter: p, noJump: true}); break; }
@@ -443,24 +465,89 @@ function renderPlayer(){
     $$('[data-t]', p).forEach(b => b.onclick = () => sceneTransport(b.dataset.t));
     $('#plSpd', p).onchange = e => { setPref('scSpeed', +e.target.value); if (E.scene) E.scene.speed = +e.target.value; };
     $('#plNames', p).onchange = e => { setPref('scNames', e.target.checked); draw(); }; }
-  const pos = scenePos(); const cur = c.cmds[pos - 1];
-  $('#plInfo', p).innerHTML = `${pos} / ${c.cmds.length}${cur ? ` · <span class="dim">${esc(cmdOp(cur))}</span>` : ' · start'}`;
+  const pos = scenePos(); const L = S && S.cmds && (S.playing || S.paused) ? S.cmds : c.cmds; const cur = L[pos - 1];
+  $('#plInfo', p).innerHTML = `${S && S.fork ? `<b>fork ${esc(S.fork)}</b> · ` : ''}${pos} / ${L.length}${cur ? ` · <span class="dim">${esc(cmdOp(cur))}</span>` : ' · start'}`;
   if (S) { S.auto = pref('scAuto', false); S.showNames = pref('scNames', false); }
 }
 function drawSceneOverlay(c, t){}
 function cleanText(s){ return String(s || '').replace(/\$[a-z]\b|\$\d+/gi, '').replace(/@/g, 'Farmer').replace(/\^.*$/, '').replace(/%[a-z]+/gi, '…').trim(); }
-function showDialogue(who, txt){
-  const pages = String(txt || '').split(/#\$[be]#/).map(p => p.trim()).filter(Boolean); if (!pages.length) pages.push('');
-  E.scene.dlg = {who, pages, page: 0, autoAt: 0}; renderDialogue();
+function showDialogue(who, txt, opts = {}){
+  let raw = String(txt || ''); let choices = opts.choices || null, onPick = opts.onPick || null;
+  const y = raw.match(/\$y\s*'(.*)'/); // $y 'question_answer_reply_answer_reply…' in dialogue
+  if (y && !choices){ const seg = y[1].split('_'); raw = raw.replace(y[0], seg[0]); const ans = [], rep = []; for (let i = 1; i + 1 < seg.length; i += 2){ ans.push(seg[i]); rep.push(seg[i + 1]); }
+    choices = ans; onPick = i => { if (E.scene && rep[i]) showDialogue(who, rep[i]); }; }
+  const pages = raw.split(/#\$[be]#/).map(p => p.trim()).filter(Boolean); if (!pages.length) pages.push('');
+  E.scene.dlg = {who, pages, page: 0, autoAt: 0, choices: choices && choices.length ? choices : null, onPick, hi: 0}; renderDialogue();
 }
+function pickChoice(i){ const S = E.scene; const d = S && S.dlg; if (!d || !d.choices || d.page < d.pages.length - 1 || i < 0 || i >= d.choices.length) return;
+  S.dlg = null; renderDialogue(); if (d.onPick) d.onPick(i); S.st.log.push(`(answer) ${d.choices[i]}`); }
 function renderDialogue(){
   const S = E.scene; const d = S && S.dlg; const box = $('#dlgBox'); if (!d){ box.classList.remove('on'); return; }
   const raw = d.pages[d.page]; const pm = raw.match(/\$(h|s|u|l|a|\d+)\b/); const pi = pm ? ({h: 1, s: 2, u: 3, l: 4, a: 5}[pm[1]] ?? +pm[1]) : 0;
   const text = cleanText(raw); $('#dlgWho').textContent = d.who ? d.who.replace(/^farmer$/i, 'Farmer') : ''; $('#dlgText').textContent = text; box.classList.add('on');
+  const ask = d.choices && d.page >= d.pages.length - 1; box.classList.toggle('ask', !!ask);
+  if (ask){ const ul = document.createElement('div'); ul.className = 'dlgChoices'; d.choices.forEach((c, i) => { const b = document.createElement('div'); b.className = 'dlgCh' + (i === d.hi ? ' hi' : ''); b.innerHTML = `<span class="n">${i + 1}</span>${esc(cleanText(c))}`;
+      b.onclick = e => { e.stopPropagation(); pickChoice(i); }; b.onmouseenter = () => { d.hi = i; $$('.dlgCh', box).forEach((x, k) => x.classList.toggle('hi', k === i)); }; ul.appendChild(b); }); $('#dlgText').appendChild(ul); }
   d.autoAt = S.clock + 1200 + text.length * 35;
   const pc = $('#dlgPortrait'); const g = pc.getContext('2d'); g.clearRect(0, 0, pc.width, pc.height); pc.style.display = 'none';
   const pf = d.who && (AS.chars.find(c => c.name.toLowerCase() === d.who.toLowerCase()) || {}).portrait;
   if (pf) imgOf(pf).then(im => { if (!im || !E.scene || E.scene.dlg !== d) return; const cols = Math.max(1, Math.floor(im.width / 64)); g.imageSmoothingEnabled = false; g.drawImage(im, (pi % cols) * 64, Math.floor(pi / cols) * 64, 64, 64, 0, 0, 128, 128); pc.style.display = ''; });
 }
-function sceneAdvance(){ const S = E.scene; if (!S || !S.dlg) return; const d = S.dlg; if (d.page < d.pages.length - 1){ d.page++; renderDialogue(); } else { S.dlg = null; renderDialogue(); } }
+function sceneAdvance(){ const S = E.scene; if (!S || !S.dlg) return; const d = S.dlg; if (d.choices && d.page >= d.pages.length - 1){ pickChoice(d.hi || 0); return; } if (d.page < d.pages.length - 1){ d.page++; renderDialogue(); } else { S.dlg = null; renderDialogue(); } }
 function hideDialogue(){ $('#dlgBox').classList.remove('on'); }
+
+/* ---------- the game's (and mods') events for this location, listed in the Scenes tab ---------- */
+const GEV = {loc: null, key: '', list: null, loading: false};
+function sceneLocGuess(m){ return (m.origin && m.origin.name) || (m.src && m.src.kind !== 'new' && m.src.name) || m.name; }
+function eventLocations(){ const out = new Map();
+  for (const [k, fs] of AS.events) out.set(k, stripExt(fs[0].file.name));
+  for (const e of CSEV.list) if (!out.has(e.loc.toLowerCase())) out.set(e.loc.toLowerCase(), e.loc);
+  for (const e of CP.eventEdits) if (!out.has(e.loc.toLowerCase())) out.set(e.loc.toLowerCase(), e.loc);
+  return [...out.entries()].sort((a, b) => a[1].localeCompare(b[1])); }
+function isEventScript(v){ if (typeof v !== 'string') return false; const s = splitTop(v, '/'); return s.length >= 3 && /^-?\d+\s+-?\d+/.test((s[1] || '').trim()); }
+async function gameEventsFor(loc){
+  const l = String(loc).toLowerCase(); const evs = [];
+  const pool = {}; // every entry of this location's events (forks are plain keys there)
+  for (const f of AS.events.get(l) || []){ try { const o = parseLoose(await f.file.text()) || {}; for (const [k, v] of Object.entries(o)){ if (typeof v === 'string') pool[k] = v; if (isEventScript(v)) evs.push({k, v, from: 'game', pool}); } } catch(e){} }
+  for (const e of CP.eventEdits) if (e.loc.toLowerCase() === l) for (const [k, v] of Object.entries(e.entries || {})){ const vv = typeof v === 'string' ? e.tok(v) : v; if (typeof vv === 'string') pool[e.tok(k)] = vv; if (isEventScript(vv)) evs.push({k: e.tok(k), v: vv, from: e.pack.name, pool}); }
+  for (const e of await csEventsAll()) if (locMatches(e.loc, loc)) evs.push(e);
+  return evs;
+}
+async function loadGameEvents(loc){ const key = String(loc).toLowerCase() + '|' + AS.ver; if (GEV.key === key && (GEV.list || GEV.loading)) return;
+  GEV.loc = loc; GEV.key = key; GEV.list = null; GEV.loading = true; await csEventsAll(); const list = await gameEventsFor(loc); if (GEV.key !== key) return; GEV.list = list; GEV.loading = false; renderScenePanel(); }
+const FORKS_ALL = {ver: -1, map: null};
+async function findForkAnywhere(id){ // forks of events that change location live in that location's file
+  if (FORKS_ALL.ver !== AS.ver){ const map = {}; for (const fs of AS.events.values()) for (const f of fs){ try { for (const [k, v] of Object.entries(parseLoose(await f.file.text()) || {})) if (typeof v === 'string' && !isEventScript(v) && map[k] == null) map[k] = v; } catch(e){} }
+    for (const e of CP.eventEdits) for (const [k, v] of Object.entries(e.entries || {})){ const vv = typeof v === 'string' ? e.tok(v) : v; if (typeof vv === 'string' && !isEventScript(vv)) map[e.tok(k)] = vv; }
+    FORKS_ALL.map = map; FORKS_ALL.ver = AS.ver; }
+  return FORKS_ALL.map[id] || null; }
+function collectForks(v, pool){ const out = {}; if (!pool) return out; const todo = [v];
+  while (todo.length){ const sc = todo.pop(); for (const cmd of splitTop(sc, '/')){ const t = tokens(cmd.trim()); if (!t.length || t[0].v !== 'fork') continue; const id = t[t.length - 1].v; if (out[id] != null || typeof pool[id] !== 'string') continue; out[id] = pool[id]; todo.push(pool[id]); } }
+  return out; }
+function playGameEvent(ev, play){
+  const m = E.map; const id = splitTop(ev.k, '/')[0]; let i = m.cutscenes.findIndex(c => c.id === id && c.src === ev.from);
+  if (i < 0){ const c = scriptToScene(ev.k, ev.v); c.name = c.id + ` (${ev.from})`; c.src = ev.from; c.forks = collectForks(ev.v, ev.pool); structural('import cutscene', () => m.cutscenes.push(c)); i = m.cutscenes.length - 1; }
+  else if (ev.pool && !m.cutscenes[i].forks) m.cutscenes[i].forks = collectForks(ev.v, ev.pool);
+  SC.sel = i; SC.cmd = -1; renderScenePanel(); enterSceneTool(); const c = m.cutscenes[i];
+  if (play) scenePlay(c, 0); else centerOn(c.viewport.x, c.viewport.y, Math.max(E.cam.z, 2.5));
+}
+function gameEventsHTML(){
+  const m = E.map; const locs = eventLocations(); const loc = (GEV.pickMap === m && GEV.locPick) || sceneLocGuess(m); loadGameEvents(loc);
+  const cur = String(loc).toLowerCase(); const opts = locs.map(([k, n]) => `<option value="${esc(n)}" ${k === cur ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const list = GEV.list || []; const q = (GEV.q || '').toLowerCase();
+  const rows = list.filter(e => !q || (e.k + ' ' + e.from).toLowerCase().includes(q) || e.v.toLowerCase().includes(q));
+  return `<details class="sec" id="gevDet" ${pref('gevOpen', true) ? 'open' : ''}><summary>🎮 Game &amp; mod events <span class="dim">${GEV.loading ? '…' : list.length}</span></summary><div class="in">
+    <div class="row"><span class="dim">Location</span><select id="gevLoc" data-combo class="grow">${locs.some(([k]) => k === cur) ? '' : `<option selected value="${esc(loc)}">${esc(loc)} (no events)</option>`}${opts}</select></div>
+    ${list.length > 8 ? `<input id="gevQ" placeholder="Filter by id, NPC, command…" value="${esc(GEV.q || '')}" style="width:100%;margin-top:4px">` : ''}
+    ${GEV.loading ? '<div class="dim small">Reading events…</div>' : rows.length ? `<div class="list" style="max-height:240px;overflow:auto;margin-top:4px">${rows.map(e => { const parts = splitTop(e.k, '/'); const on = m.cutscenes.some(c => c.id === parts[0] && c.src === e.from);
+      return `<div class="li" data-gev="${list.indexOf(e)}" title="${esc(e.k)}"><span class="nm">${esc(parts[0])}${on ? ' <span class="dim">✓</span>' : ''}</span><span class="sub" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.from)}${parts.length > 1 ? ' · ' + esc(parts.slice(1).join(' / ')) : ''}</span><button class="btn sm" data-gplay title="Play it on this map">▶</button></div>`; }).join('')}</div>
+      <div class="small mut" style="margin-top:4px">▶ plays it; clicking the name opens it in the editor. Either adds it to this map's cutscenes (Ctrl+Z takes it back).</div>`
+      : `<div class="small mut" style="margin-top:4px">No events for ${esc(loc)}${AS.state.vanilla !== 'ok' ? ' — connect Game content (Sources)' : ''}. Pick another location above.${AS.state.src !== 'ok' ? ' Cutscenes a C# mod builds in code are found once its project is connected as <b>Mod source</b> (Sources tab).' : ''}</div>`}
+  </div></details>`;
+}
+function bindGameEvents(p){
+  const d = $('#gevDet', p); if (!d) return; d.ontoggle = () => setPref('gevOpen', d.open);
+  const sel = $('#gevLoc', p); if (sel) sel.onchange = e => { GEV.locPick = e.target.value; GEV.pickMap = E.map; GEV.q = ''; renderScenePanel(); };
+  const q = $('#gevQ', p); if (q) q.oninput = e => { GEV.q = e.target.value; clearTimeout(GEV.t); GEV.t = setTimeout(() => { renderScenePanel(); const n = $('#gevQ'); if (n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 150); };
+  $$('[data-gev]', p).forEach(el => { const ev = GEV.list[+el.dataset.gev]; el.onclick = e => playGameEvent(ev, !!e.target.closest('[data-gplay]')); });
+}
