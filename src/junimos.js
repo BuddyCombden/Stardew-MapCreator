@@ -1,5 +1,5 @@
 /* ================================================================ Trash Junimos: placed, animated, walking paths, carried trash
-   Matches Binning Revamped's DumpsterCave.OnWarped: Characters/Junimo tinted, the mod's junimo_hat / junimo_glasses drawn
+   Matches Binning Revamped's DumpsterCave.OnWarped: Characters/Junimo tinted, the mod's junimo_trash_can_lid_hat / junimo_broken_glasses drawn
    untinted on the same frame, junimo_carry items 44 game px (11 px here) above at 3.5× (14 px), frames 140 ms + 15 ms each. */
 const JUNIMO_COLORS = [['Green', '#78dc5a'], ['Yellow', '#f0c83c'], ['Blue', '#6eaafa'], ['Red', '#f0786e'], ['Purple', '#be82f0']]; // the mod's five tints
 const CARRY_COUNT = 7, CARRY_BUNDLE = 99; let CARRY_URL = null, BUNDLE_URL = null; // junimo_carry.png: seven 16×16 items
@@ -16,10 +16,10 @@ const JUNIMO_ANIMS = {
 const JNEW = {color: 0, hat: true, glasses: true, carry: -1, anim: 'walk', facing: 'down'};
 let JSEL = null;
 /* Which file each sheet comes from: chosen by the user (pref 'jart' = file keys, or a picked file handle kept in IndexedDB), else found by name. */
-const JART_SLOTS = [['base', 'Junimo body', 'junimo', 'Characters/Junimo.png (tinted)'], ['hat', 'Trash-lid hat', 'junimo_hat', 'BinningRevamped/assets/junimo_hat.png'], ['glasses', 'Broken glasses', 'junimo_glasses', 'BinningRevamped/assets/junimo_glasses.png'], ['carry', 'Carried items', 'junimo_carry', 'BinningRevamped/assets/junimo_carry.png']];
+const JART_SLOTS = [['base', 'Junimo body', 'junimo', 'Characters/Junimo.png (tinted)'], ['hat', 'Trash-lid hat', 'junimo_trash_can_lid_hat', 'BinningRevamped/assets/junimo_trash_can_lid_hat.png', 'junimo_hat'], ['glasses', 'Broken glasses', 'junimo_broken_glasses', 'BinningRevamped/assets/junimo_broken_glasses.png', 'junimo_glasses'], ['carry', 'Carried items', 'junimo_carry', 'BinningRevamped/assets/junimo_carry.png']];
 const JPICKED = {}; // slot -> LazyFile wrapping a picked FileSystemFileHandle
 function jAuto(slot){ if (slot === 'base') return charFile('Junimo') || fileAt('vanilla', 'Characters/Junimo.png') || (AS.byName.get('junimo') || [])[0] || null;
-  const n = (JART_SLOTS.find(s => s[0] === slot) || [])[2]; const c = AS.byName.get(n) || []; return c.find(x => /binning/i.test(x.rel)) || c[0] || null; }
+  const S = JART_SLOTS.find(s => s[0] === slot) || []; const c = [S[2], S[4]].filter(Boolean).flatMap(n => AS.byName.get(n) || []); /* S[4]: its name before the 2026-12-31 rename */ return c.find(x => /binning/i.test(x.rel)) || c[0] || null; }
 function jFileFor(slot){ const k = (pref('jart', {}) || {})[slot]; if (k === 'picked' && JPICKED[slot]) return JPICKED[slot]; if (k && k !== 'picked' && AS.files.get(k)) return AS.files.get(k); return jAuto(slot); }
 function junimoArt(){ return {base: jFileFor('base'), hat: pref('jshowHat', true) ? jFileFor('hat') : null, glasses: pref('jshowGl', true) ? jFileFor('glasses') : null, carry: jFileFor('carry')}; }
 async function jRestorePicked(){ for (const [s] of JART_SLOTS){ const h = await kvGet('h:jart:' + s); if (h){ const f = new LazyFile('picked', h.name, h); Object.defineProperty(f, 'key', {value: 'picked:' + s + ':' + h.name}); JPICKED[s] = f; } } }
@@ -33,7 +33,7 @@ async function jBrowse(slot){
 }
 function jFileMenu(slot, x, y){
   const n = (JART_SLOTS.find(s => s[0] === slot) || [])[2]; const cur = jFileFor(slot);
-  const cands = [...AS.files.values()].filter(f => /\.png$/i.test(f.name) && f.name.toLowerCase().includes(slot === 'base' ? 'junimo' : n.replace('junimo_', ''))).slice(0, 30);
+  const cands = [...AS.files.values()].filter(f => /\.png$/i.test(f.name) && f.name.toLowerCase().includes(slot === 'base' ? 'junimo' : slot)).slice(0, 30);
   popMenu(x, y, [{label: '<b>' + esc((JART_SLOTS.find(s => s[0] === slot) || [])[1]) + ' sheet</b>', disabled: true, fn: () => {}},
     {label: '↺ Automatic' + (jAuto(slot) ? ' (' + esc(jAuto(slot).rel) + ')' : ' (none found)'), fn: () => jSetFile(slot, null)}, '-',
     ...cands.map(f => ({label: (cur === f ? '● ' : '') + esc(f.rel) + ' <span class="dim">' + (f.kind === 'vanilla' ? 'game' : f.kind) + '</span>', fn: () => jSetFile(slot, f.key)})),
